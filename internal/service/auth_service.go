@@ -21,6 +21,7 @@ type UserRepository interface {
 
 type SessionRepository interface {
 	Save(ctx context.Context, tokenHash string, session *domain.RefreshSession, ttl time.Duration) error
+	Delete(ctx context.Context, tokenHash string) error
 }
 
 type AuthService struct {
@@ -116,6 +117,14 @@ func (s *AuthService) Login(
 	}
 
 	return user, tokenPair, nil
+}
+
+func (s *AuthService) Logout(ctx context.Context, rawRefreshToken string) error {
+	if strings.TrimSpace(rawRefreshToken) == "" {
+		return nil
+	}
+	tokenHash := security.HashOpaqueToken(rawRefreshToken)
+	return s.sessionRepo.Delete(ctx, tokenHash)
 }
 
 func (s *AuthService) issueTokenPair(

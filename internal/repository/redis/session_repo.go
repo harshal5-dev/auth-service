@@ -41,3 +41,11 @@ func (r *SessionRepository) Save(
 
 	return nil
 }
+
+func (r *SessionRepository) Delete(ctx context.Context, tokenHash string) error {
+	if err := r.client.Del(ctx, buildKey(tokenHash)).Err(); err != nil {
+		return fmt.Errorf("redis DEL refresh session: %w", err)
+	}
+
+	return nil
+}

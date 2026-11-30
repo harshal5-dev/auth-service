@@ -134,6 +134,17 @@ func (h *Handler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Handler) HandleLogout(w http.ResponseWriter, r *http.Request) {
+	if rawRefreshToken, err := h.cookies.ReadRefreshCookie(r); err != nil {
+		if delErr := h.authService.Logout(r.Context(), rawRefreshToken); delErr != nil {
+			h.logger.WarnContext(r.Context(), "failed to delete refresh token from redis on logout", "err", delErr)
+		}
+	}
+
+	h.cookies.ClearRefreshCookie(w)
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func extractClientIP(r *http.Request) string {
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 		parts := strings.Split(xff, ",")
