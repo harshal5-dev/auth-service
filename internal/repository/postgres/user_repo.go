@@ -47,6 +47,19 @@ func (r *UserRepository) Create(ctx context.Context, user *domain.User) (*domain
 	return mapToDomainUser(row), nil
 }
 
+func (r *UserRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.User, error) {
+	row, err := r.queries.GetUserByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrUserNotFound
+		}
+
+		return nil, fmt.Errorf("postgres GetUserByEmail: %w", err)
+	}
+
+	return mapToDomainUser(row), nil
+}
+
 func (r *UserRepository) GetByEmail(ctx context.Context, email string) (*domain.User, error) {
 	row, err := r.queries.GetUserByEmail(ctx, email)
 	if err != nil {

@@ -88,6 +88,7 @@ func (s *AuthService) Login(
 	user, err := s.userRepo.GetByEmail(ctx, normalizedEmail)
 	if err != nil {
 		if errors.Is(err, domain.ErrUserNotFound) {
+			s.hasher.VerifyDummy(password)
 			return nil, nil, domain.ErrInvalidCredentials
 		}
 

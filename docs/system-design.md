@@ -1,7 +1,7 @@
 # `auth-service` — System Design Document
 
-**Status:** Finalized (v0.1 MVP Specification)  
-**Last Updated:** 2026-11-17  
+**Status:** Finalized (v0.1 MVP + v0.2 Multi-Device Sessions Specification)  
+**Last Updated:** 2026-11-30  
 **Language & Runtime:** Go 1.23+  
 
 ---
@@ -494,3 +494,39 @@ COOKIE_DOMAIN=
    * Database queries are written in annotated SQL and compiled into type-safe Go code via **`sqlc`** backed by **`pgx/v5/pgxpool`**.
 4. **Standard Library HTTP Routing (`net/http`):**
    * HTTP routing uses Go 1.22+ standard library `http.ServeMux` (`"POST /api/v1/auth/login"`) with standard `func(http.Handler) http.Handler` middleware composition, keeping zero third-party router dependencies.
+
+---
+
+## 10. Version 0.2.0 Specification — Multi-Device Sessions, Theft Detection & Instant Revocation
+
+### 10.1 Goals & Zero-Migration Upgrade
+`v0.2.0` upgrades `auth-service` from single-token Redis keys to a **Multi-Device Session Graph** in Redis 8 with **zero PostgreSQL schema migrations** required:
+1. **Atomic Token Rotation + Token Reuse Theft Detection (`POST /api/v1/auth/refresh`):** Tracks rotated token hashes via tombstones (`used_refresh:<hash>`). If a stolen or already-rotated refresh token is replayed, `auth-service` immediately revokes **every** active session for that user and activates an instant JWT blocklist.
+2. **Active Device Session Inspection (`GET /api/v1/auth/sessions`):** Authenticated users can list all devices currently signed into their account (`ip`, `userAgent`, `createdAt`, `lastUsedAt`, `expiresAt`, and `isCurrent: true` for the calling device).
+3. **Remote Single-Device Revocation (`DELETE /api/v1/auth/sessions/{id}`):** Users can sign out a specific lost/idle device (with strict IDOR ownership checks so User A can never delete User B's session).
+4. **Force Logout Everywhere + Instant JWT Revocation (`POST /api/v1/auth/logout-all`):** Destroys all active refresh sessions across all devices **and** records a timestamped revocation marker (`blacklist:user:<user_id>`) for `15m` (`AccessTokenTTL`) so existing 15-minute Access JWTs are rejected immediately, while allowing newly issued logins after that timestamp to succeed.
+
+### 10.2 Redis 8 Multi-Device Session Graph Schema
+
+| Redis Key Pattern | Type | TTL | Stored Value & Purpose |
+| :--- | :--- | :--- | :--- |
+| `session:<session_id>` | `STRING` (JSON) | `7d` | Canonical device session metadata (`id`, `userID`, `tokenHash`, `userAgent`, `clientIP`, `createdAt`, `lastUsedAt`, `expiresAt`). |
+| `refresh:<token_hash>` | `STRING` | `7d` | Maps the active SHA-256 refresh token hash → `<session_id>`. Consumed atomically via **`GETDEL`** on `/refresh`. |
+| `used_refresh:<token_hash>` | `STRING` | `7d` | Tombstone written on `/refresh` rotation mapping `<old_token_hash>` → `<user_id>`. Presence during `/refresh` proves **Refresh Token Reuse (Theft)**! |
+| `user_sessions:<user_id>` | `SET` | `7d` | Index of active `<session_id>`s belonging to `<user_id>` (enables `O(K)` `/sessions` listing and `/logout-all` without `KEYS *`). |
+| `blacklist:user:<user_id>` | `STRING` | `15m` | Unix nanosecond timestamp (`revoked_at_ns`). Any JWT with `iat <= revoked_at_ns` is rejected immediately (`401 TOKEN_REVOKED`). |
+
+### 10.3 `sid` Claim in Access Token JWT
+In `v0.2.0`, `AccessTokenClaims` adds `SessionID string` (`json:"sid"`):
+* Allows `GET /api/v1/auth/sessions` to identify which device made the request and mark `"isCurrent": true`.
+* Allows `RequireAuth` middleware in `internal/transport/httpapi/auth_middleware.go` to verify `Ed25519` JWTs locally and enforce `blacklist:user:<user_id>` checks on protected `auth-service` endpoints.
+
+### 10.4 v0.2.0 New & Upgraded Endpoints
+
+| Endpoint | Method | Auth Required | Purpose |
+| :--- | :--- | :--- | :--- |
+| `/api/v1/auth/refresh` | `POST` | `HttpOnly` Cookie | Atomically rotates refresh token (`GETDEL`) or triggers full-account breach lockdown on reuse |
+| `/api/v1/auth/sessions` | `GET` | `Bearer <JWT>` | Lists all active device sessions for the authenticated user (`isCurrent` highlighted) |
+| `/api/v1/auth/sessions/{id}` | `DELETE` | `Bearer <JWT>` | Revokes one specific device session owned by the authenticated user |
+| `/api/v1/auth/logout-all` | `POST` | `Bearer <JWT>` | Revokes all device sessions in Redis 8 + sets 15m timestamped JWT blocklist + clears cookie |
+

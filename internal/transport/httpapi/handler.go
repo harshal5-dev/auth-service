@@ -92,7 +92,7 @@ func (h *Handler) HandleReadyz(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) HandleJWKS(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/jsonl charset=utf-8")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(h.authService.JWKS())
@@ -135,7 +135,7 @@ func (h *Handler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) HandleLogout(w http.ResponseWriter, r *http.Request) {
-	if rawRefreshToken, err := h.cookies.ReadRefreshCookie(r); err != nil {
+	if rawRefreshToken, err := h.cookies.ReadRefreshCookie(r); err == nil {
 		if delErr := h.authService.Logout(r.Context(), rawRefreshToken); delErr != nil {
 			h.logger.WarnContext(r.Context(), "failed to delete refresh token from redis on logout", "err", delErr)
 		}
