@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/harshal5-dev/auth-service/internal/domain"
@@ -22,17 +24,20 @@ type Handler struct {
 	authService *service.AuthService
 	readiness   ReadinessChecker
 	logger      *slog.Logger
+	cookies     *CookieManager
 }
 
 func NewHandler(
 	authService *service.AuthService,
 	readiness ReadinessChecker,
 	logger *slog.Logger,
+	cookies *CookieManager,
 ) *Handler {
 	return &Handler{
 		authService: authService,
 		readiness:   readiness,
 		logger:      logger,
+		cookies:     cookies,
 	}
 }
 
@@ -91,6 +96,56 @@ func (h *Handler) HandleJWKS(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(h.authService.JWKS())
+}
+
+func (h *Handler) HandleLogin(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+
+	var req LoginRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", "Malformed JSON request body.")
+		return
+	}
+
+	if err := req.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
+		return
+	}
+
+	user, tokenPair, err := h.authService.Login(
+		r.Context(),
+		req.Email,
+		req.Password,
+		r.UserAgent(),
+		extractClientIP(r),
+	)
+	if err != nil {
+		handleDomainError(w, r, h.logger, err)
+		return
+	}
+
+	h.cookies.SetRefreshCookie(w, tokenPair.RawRefreshToken, tokenPair.RefreshTTL)
+
+	writeJSON(w, http.StatusOK, LoginResponse{
+		AccessToken: tokenPair.AccessToken,
+		TokenType:   "Bearer",
+		ExpiresIn:   tokenPair.AccessExpiresIn,
+		User:        toUserDTO(user),
+	})
+}
+
+func extractClientIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		parts := strings.Split(xff, ",")
+		return strings.TrimSpace(parts[0])
+	}
+
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+
+	return host
 }
 
 func toUserDTO(u *domain.User) UserDTO {

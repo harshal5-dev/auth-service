@@ -10,8 +10,8 @@ type RefreshSession struct {
 	UserID    uuid.UUID `json:"userID"`
 	UserAgent string    `json:"userAgent"`
 	ClientIP  string    `json:"clientIP"`
-	CreatedAt time.Time `json:"created_at"`
-	ExpiresAt time.Time `json:"expires_at"`
+	CreatedAt time.Time `json:"createdAt"`
+	ExpiresAt time.Time `json:"expiresAt"`
 }
 
 type TokenPair struct {

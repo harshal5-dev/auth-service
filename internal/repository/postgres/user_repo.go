@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/google/uuid"
 	"github.com/harshal5-dev/auth-service/internal/domain"
 	"github.com/harshal5-dev/auth-service/internal/repository/postgres/sqlc"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -43,6 +45,26 @@ func (r *UserRepository) Create(ctx context.Context, user *domain.User) (*domain
 	}
 
 	return mapToDomainUser(row), nil
+}
+
+func (r *UserRepository) GetByEmail(ctx context.Context, email string) (*domain.User, error) {
+	row, err := r.queries.GetUserByEmail(ctx, email)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrUserNotFound
+		}
+		return nil, fmt.Errorf("postgres GetUserByEmail: %w", err)
+	}
+
+	return mapToDomainUser(row), nil
+}
+
+func (r *UserRepository) UpdateLastLogin(ctx context.Context, id uuid.UUID) error {
+	if err := r.queries.UpdateLastLogin(ctx, id); err != nil {
+		return fmt.Errorf("postgres UpdateLastLogin: %w", err)
+	}
+
+	return nil
 }
 
 func mapToDomainUser(row sqlc.User) *domain.User {

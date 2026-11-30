@@ -13,6 +13,7 @@ import (
 
 	"github.com/harshal5-dev/auth-service/internal/config"
 	"github.com/harshal5-dev/auth-service/internal/repository/postgres"
+	"github.com/harshal5-dev/auth-service/internal/repository/redis"
 	"github.com/harshal5-dev/auth-service/internal/security"
 	"github.com/harshal5-dev/auth-service/internal/service"
 	"github.com/harshal5-dev/auth-service/internal/transport/httpapi"
@@ -103,11 +104,14 @@ func main() {
 		os.Exit(1)
 	}
 
+	cookies := httpapi.NewCookieManager(cfg.CookieSecure, cfg.CookieDomain)
+
 	userRepo := postgres.NewUserRepository(pgPool)
-	authService := service.NewAuthService(userRepo, hasher, jwtManager, logger)
+	sessionRepo := redis.NewSessionRepository(redisClient)
+	authService := service.NewAuthService(userRepo, sessionRepo, hasher, jwtManager, cfg.RefreshTokenTTL, logger)
 
 	pinger := &infraPinger{pgPool: pgPool, redisClient: redisClient}
-	handler := httpapi.NewHandler(authService, pinger, logger)
+	handler := httpapi.NewHandler(authService, pinger, logger, cookies)
 	router := httpapi.NewRouter(handler, logger)
 
 	srv := &http.Server{

@@ -2,9 +2,11 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/harshal5-dev/auth-service/internal/domain"
@@ -13,26 +15,38 @@ import (
 
 type UserRepository interface {
 	Create(ctx context.Context, user *domain.User) (*domain.User, error)
+	GetByEmail(ctx context.Context, email string) (*domain.User, error)
+	UpdateLastLogin(ctx context.Context, id uuid.UUID) error
+}
+
+type SessionRepository interface {
+	Save(ctx context.Context, tokenHash string, session *domain.RefreshSession, ttl time.Duration) error
 }
 
 type AuthService struct {
-	users      UserRepository
-	hasher     *security.PasswordHasher
-	jwtManager *security.JWTManager
-	logger     *slog.Logger
+	userRepo    UserRepository
+	sessionRepo SessionRepository
+	hasher      *security.PasswordHasher
+	jwtManager  *security.JWTManager
+	refreshTTL  time.Duration
+	logger      *slog.Logger
 }
 
 func NewAuthService(
-	users UserRepository,
+	userRepo UserRepository,
+	sessionRepo SessionRepository,
 	hasher *security.PasswordHasher,
 	jwtManager *security.JWTManager,
+	refreshTTL time.Duration,
 	logger *slog.Logger,
 ) *AuthService {
 	return &AuthService{
-		users:      users,
-		hasher:     hasher,
-		jwtManager: jwtManager,
-		logger:     logger,
+		userRepo:    userRepo,
+		sessionRepo: sessionRepo,
+		hasher:      hasher,
+		jwtManager:  jwtManager,
+		refreshTTL:  refreshTTL,
+		logger:      logger,
 	}
 }
 func (s *AuthService) JWKS() []byte {
@@ -61,7 +75,83 @@ func (s *AuthService) Register(ctx context.Context, email, password string) (*do
 		EmailVerified: false,
 	}
 
-	return s.users.Create(ctx, newUser)
+	return s.userRepo.Create(ctx, newUser)
+}
+
+func (s *AuthService) Login(
+	ctx context.Context,
+	email, password, userAgent, clientIP string,
+) (*domain.User, *domain.TokenPair, error) {
+	normalizedEmail := normalizeEmail(email)
+
+	user, err := s.userRepo.GetByEmail(ctx, normalizedEmail)
+	if err != nil {
+		if errors.Is(err, domain.ErrUserNotFound) {
+			return nil, nil, domain.ErrInvalidCredentials
+		}
+
+		return nil, nil, err
+	}
+
+	matched, err := s.hasher.VerifyPassword(password, user.PasswordHash)
+	if err != nil {
+		return nil, nil, fmt.Errorf("verify password: %w", err)
+	}
+
+	if !matched {
+		return nil, nil, domain.ErrInvalidCredentials
+	}
+
+	if !user.IsActive {
+		return nil, nil, domain.ErrAccountDisabled
+	}
+
+	tokenPair, err := s.issueTokenPair(ctx, user, userAgent, clientIP)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if err := s.userRepo.UpdateLastLogin(ctx, user.ID); err != nil {
+		s.logger.WarnContext(ctx, "failed to update last_login_at", "user_id", user.ID, "err", err)
+	}
+
+	return user, tokenPair, nil
+}
+
+func (s *AuthService) issueTokenPair(
+	ctx context.Context,
+	user *domain.User,
+	userAgent, clientIP string,
+) (*domain.TokenPair, error) {
+	accessToken, expiresInSec, err := s.jwtManager.GenerateAccessToken(user.ID, user.Roles)
+	if err != nil {
+		return nil, err
+	}
+
+	rawRefresh, refreshHash, err := security.GenerateOpaqueRefreshToken()
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now().UTC()
+	session := &domain.RefreshSession{
+		UserID:    user.ID,
+		UserAgent: userAgent,
+		ClientIP:  clientIP,
+		CreatedAt: now,
+		ExpiresAt: now.Add(s.refreshTTL),
+	}
+
+	if err := s.sessionRepo.Save(ctx, refreshHash, session, s.refreshTTL); err != nil {
+		return nil, err
+	}
+
+	return &domain.TokenPair{
+		AccessToken:     accessToken,
+		AccessExpiresIn: expiresInSec,
+		RawRefreshToken: rawRefresh,
+		RefreshTTL:      s.refreshTTL,
+	}, nil
 }
 
 func normalizeEmail(email string) string {

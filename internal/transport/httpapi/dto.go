@@ -53,3 +53,19 @@ type UserDTO struct {
 type RegisterResponse struct {
 	User UserDTO `json:"user"`
 }
+
+type LoginRequest struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+func (r *LoginRequest) Validate() error {
+	return validateCredentials(r.Email, r.Password)
+}
+
+type LoginResponse struct {
+	AccessToken string  `json:"accessToken"`
+	TokenType   string  `json:"tokenType"`
+	ExpiresIn   int64   `json:"expiresIn"`
+	User        UserDTO `json:"user"`
+}

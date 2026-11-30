@@ -15,6 +15,8 @@ func NewRouter(h *Handler, logger *slog.Logger) http.Handler {
 
 	mux.HandleFunc("GET /.well-known/jwks.json", h.HandleJWKS)
 
+	mux.HandleFunc("POST /api/v1/auth/login", h.HandleLogin)
+
 	var handler http.Handler = mux
 	handler = RecoveryMiddleware(logger, handler)
 	handler = LoggingMiddleware(logger, handler)
